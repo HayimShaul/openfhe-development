@@ -186,6 +186,30 @@ std::vector<int> GetCyclotomicPolynomialRecursive(uint32_t m) {
     return PolyQuotient(bigPoly, product);
 }
 
+namespace {
+
+// base^e mod m by square-and-multiply: O(log e) multiplications instead of O(e).
+// m < 2^32, so after the first reduction every product is below 2^64.
+uint64_t ModPowSmall(uint64_t base, uint64_t e, uint64_t m) {
+    uint64_t result = 1 % m;
+    base %= m;
+    while (e != 0) {
+        if (e & 1) {
+            result = (result * base) % m;
+        }
+        base = (base * base) % m;
+        e >>= 1;
+    }
+    return result;
+}
+
+// |i| as an unsigned value, defined for INT32_MIN too (std::abs(INT32_MIN) is undefined behaviour).
+uint32_t AbsToUnsigned(int32_t i) {
+    return static_cast<uint32_t>(i < 0 ? -static_cast<int64_t>(i) : static_cast<int64_t>(i));
+}
+
+}  // namespace
+
 uint32_t FindAutomorphismIndex2n(int32_t i, uint32_t m) {
     if (i == 0) {
         return 1;
@@ -201,23 +225,14 @@ uint32_t FindAutomorphismIndex2n(int32_t i, uint32_t m) {
         f2 = m - 1;
     }
 
-    uint32_t i_unsigned = (uint32_t)std::abs(i);
+    const uint32_t i_unsigned = AbsToUnsigned(i);
 
-    uint32_t g0 = f1;
-    uint32_t g;
-
+    // f1^|i| for a rotation within a row; f2 * f1^(|i| - n/2) for a rotation combined with the
+    // row swap. Square-and-multiply, so the cost is O(log |i|) rather than O(|i|).
     if (i_unsigned < n / 2) {
-        g = f1;
-        for (size_t j = 1; j < i_unsigned; j++) {
-            g = (g * g0) % m;
-        }
-    } else {
-        g = f2;
-        for (size_t j = n / 2; j < i_unsigned; j++) {
-            g = (g * g0) % m;
-        }
+        return static_cast<uint32_t>(ModPowSmall(f1, i_unsigned, m));
     }
-    return g;
+    return static_cast<uint32_t>((uint64_t{f2} * ModPowSmall(f1, i_unsigned - n / 2, m)) % m);
 }
 
 uint32_t FindAutomorphismIndexCyclic(int32_t i, uint32_t m, uint32_t g) {
@@ -248,13 +263,20 @@ uint32_t FindAutomorphismIndex2nComplex(int32_t i, uint32_t m) {
     if (!IsPowerOfTwo(m))
         OPENFHE_THROW("m should be a power of two.");
 
-    // conjugation automorphism
-    // generator. the usage of uint64_t prevents occasional integer overflow if the result of (g*g0) is too high
-    const uint64_t g0 = (i < 0) ? NativeInteger(5).ModInverse(m).ConvertToInt() : 5;
-    uint64_t g = g0;
-    uint32_t i_unsigned = static_cast<uint32_t>(std::abs(i));
-    for (size_t j = 1; j < i_unsigned; j++) {
-        g = (g * g0) & (m - 1);  // Modulus operation [ (g*g0)%m ] using bitwise AND
+    // generator 5, or its inverse for a negative index. g0^|i| by square-and-multiply, so the
+    // cost is O(log |i|) rather than O(|i|): an index near 2^31 took seconds with a linear loop.
+    // m is a power of two, so the reduction is a mask; base and g stay below m < 2^32, so every
+    // product fits in uint64_t.
+    uint64_t base = (i < 0) ? NativeInteger(5).ModInverse(m).ConvertToInt() : 5;
+    uint32_t e = AbsToUnsigned(i);
+    const uint64_t mask = m - 1;
+    uint64_t g = 1;
+    while (e != 0) {
+        if (e & 1) {
+            g = (g * base) & mask;
+        }
+        base = (base * base) & mask;
+        e >>= 1;
     }
     return static_cast<uint32_t>(g);
 }
